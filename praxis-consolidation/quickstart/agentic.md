@@ -246,7 +246,7 @@ praxis mcp virtual-server create agent-tools --tool weather/get_forecast --json
 praxis mcp list --json
 ```
 
-Enforcement via the platform's `AuthPolicy` (tool-name authz) and
+Enforcement via the platform's `AuthPolicy` (tool-name authz; unrelated to the deprecated MaaSAuthPolicy CRD in the inference path) and
 `RateLimitPolicy`. The MCP Gateway never sees `tools/call` credentials —
 upstream tokens live in the broker, not the client.
 

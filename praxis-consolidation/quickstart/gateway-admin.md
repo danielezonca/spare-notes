@@ -245,8 +245,10 @@ praxis subscriptions create prod/team-a-inference \
 praxis subscriptions list --json
 ```
 
-**Kubernetes** — group→model binding + per-group rate limits, from your CRs
-(`subscription.yaml`, `auth-policy.yaml`):
+**Kubernetes** — group→model binding + per-group rate limits, from one CR
+(`subscription.yaml`). One subscription binds the group to the model and is the
+sole authorization source — the separate `MaaSAuthPolicy` is deprecated
+([ODH ADR-MAAS-0002](https://github.com/opendatahub-io/architecture-decision-records/pull/178)):
 
 ```yaml
 apiVersion: gateway.praxis.dev/v1alpha1
@@ -263,26 +265,14 @@ spec:
       tokenRateLimits:
         - { limit: 1000, window: 1m }
   priority: 10
----
-apiVersion: gateway.praxis.dev/v1alpha1
-kind: MaaSAuthPolicy
-metadata:
-  name: team-a-simulator-access
-  namespace: praxis-gateway
-spec:
-  modelRefs:
-    - name: facebook-opt-125m-simulated
-      namespace: llm
-  subjects:
-    groups: [{ name: team-a }]
 ```
 
 ```bash
-kubectl apply -f subscription.yaml -f auth-policy.yaml
-kubectl get maassubscription,tokenratelimitpolicy,authpolicy -A
+kubectl apply -f subscription.yaml
+kubectl get maassubscription -A
 ```
 
-or with the CLI (renders the same pair of CRs):
+or with the CLI (renders the same CR):
 
 ```bash
 praxis subscriptions create prod/team-a-simulator \
@@ -464,7 +454,7 @@ Kubernetes. (Shape reference, not an equivalent: [enmaas-cli](https://github.com
 | `praxis models list` | `GET /admin/v1/catalog` — everything registered, either mode | same endpoint on the gateway admin listener; `MaaSModelRef` phase alongside for registration health |
 | `praxis models register --kind external …` | `POST /admin/v1/catalog` + write-only credential API | `ExternalProvider` + `ExternalModel` + `MaaSModelRef` CRs; applied via the gateway's config push |
 | `praxis models register --kind local …` | `POST /admin/v1/catalog` | KServe `LLMInferenceService` (workload) + praxis CR `MaaSModelRef` (registration) |
-| `praxis subscriptions create/list` | `/admin/v1/subscriptions*` (access + QoS limits) | praxis CRs: `MaaSSubscription` + `MaaSAuthPolicy`; applied via the gateway's config push |
+| `praxis subscriptions create/list` | `/admin/v1/subscriptions*` (access + QoS limits) | praxis CR: `MaaSSubscription` (sole authz source; MaaSAuthPolicy deprecated); applied via the gateway's config push |
 | `praxis keys create/list/revoke/validate` | `/admin/v1/keys*` | `/admin/v1/keys*` (key ↔ one subscription) |
 | `praxis quota me` | metering API `/usage/me` (self-scoped) | metering API `/usage/me` |
 | `praxis guardrails attach …` | guardrail config + reload — standalone chains | the `AIGuardrail` attachment CRs, rendered by the CLI |

@@ -12,8 +12,11 @@ This proposal uses Praxis AI gateway naming throughout — API group
 `praxis-gateway` namespace, `praxis` default tenant), the `praxis-api`
 key/catalog path, and the `praxis-system/` sample layout. CRD kinds keep
 today's names for clarity (`MaaSModelRef`, `MaaSSubscription`,
-`MaaSAuthPolicy`, `MaasTenantConfig`, `AITenant`, `ExternalProvider`,
-`ExternalModel`). Renames are the proposal's prerogative: upstream today
+`MaasTenantConfig`, `AITenant`, `ExternalProvider`,
+`ExternalModel`; upstream `MaaSAuthPolicy` is deprecated in favor of
+`MaaSSubscription`
+([ODH-ADR-MAAS-0002](https://github.com/opendatahub-io/architecture-decision-records/pull/178)),
+and the proposal follows that consolidation). Renames are the proposal's prerogative: upstream today
 these live under `maas.opendatahub.io` / `inference.opendatahub.io`, as
 `maas-default-gateway`, the `models-as-a-service` namespace, and
 `/maas-api/v1/*`.
