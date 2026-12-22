@@ -285,48 +285,62 @@ Spend budgets are metered admission control — see [§1.4](#14-metering-and-bud
 ### 1.4 Metering and budgets
 
 Token limits stop abuse; metered admission stops spend (see [§1.5](#15-setting-budgets) to set one). Metering is a
-first-class praxis component: a service (gateway books usage into it, budgets
-are enforced against it), an admin UI, and CLI/REST access. The install differs
-by mode; everything after wiring is identical.
+first-class praxis component: the accounting system of record (the gateway
+books usage into it, budgets are enforced against it), an admin UI, and
+CLI/REST access. The install differs by mode; everything after wiring is
+identical.
 
 **Standalone**
 
 **1. Start it** — same pattern as the gateway: a thin runtime wrapper, not an
-installer (Postgres keeps the append-only ledger; skip if you already run one):
+installer. `praxis metering run` starts the optional metering bundle as
+separate processes/containers: the metering API + UI, the OTel Collector, and
+PostgreSQL/Redis unless you point it at configured connections:
 
 ```bash
-praxis metering run    # runtime detect → pull image → start metering + UI, wait healthy
+praxis metering run    # runtime detect → pull image → start bundle, wait healthy
+                       # API :9090 · UI :3000 · OTLP :4318
 ```
 
-Under the hood it is the equivalent of:
+Under the hood it is the equivalent of (abridged; Postgres/Redis containers
+are added when no connection URLs are configured):
 
 ```bash
 podman run -d --name praxis-metering \
   --publish 127.0.0.1:9090:9090 \
   --publish 127.0.0.1:3000:3000 \
-  -e METERING_DATABASE_URL=postgres://metering:metering@host.containers.internal:5432/metering \
+  -e METERING_DATABASE_URL=postgres://metering:metering@praxis-metering-db:5432/metering \
+  -e METERING_REDIS_URL=redis://praxis-metering-redis:6379 \
   -e METERING_BOOTSTRAP_TOKEN=$(openssl rand -hex 32) \
   ghcr.io/praxis-proxy/praxis-metering:<version>
+
+podman run -d --name praxis-metering-collector \
+  --publish 127.0.0.1:4318:4318 \
+  -v praxis-metering-queue:/var/lib/otelcol \
+  ghcr.io/praxis-proxy/praxis-metering:<version> \
+  /usr/local/bin/praxis-otelcol --config /etc/praxis-metering/collector.yaml
 ```
 
-The bootstrap token is for first login only (create your admin principal from
-it in the UI, then it is dead). Schema is provisioned on first start against
-an empty database.
+The collector is a **separate process/container**, never embedded in the
+metering binary; reusing the same image with a different entrypoint is fine.
+It is also never a gateway sidecar. The bootstrap token is for first login
+only (create your admin principal from it in the UI, then it is dead). Schema
+is provisioned on first start against an empty database.
 
-**2. Nothing to opt in to** — metering is global once the bundle is
-installed (ADR decision: no per-tenant switch). The bundle gives the gateway
-what it needs: a Redis read endpoint (admission flags, read-only shared
-credential) and an OTEL collector endpoint for usage logs. `praxis init` /
-`praxis run` pick these up automatically when the bundle is on the same
-host; otherwise point the gateway at them:
+**2. Wire the gateway** — metering is global once the bundle is installed
+(ADR decision: no per-tenant switch). `praxis metering attach` writes the
+only two gateway-side settings: one OTLP usage endpoint (the collector) and
+the Redis admission read (read-only shared credential):
 
 ```bash
-praxis metering attach --redis redis://127.0.0.1:6379 --collector http://127.0.0.1:4318 --json
+praxis metering attach --collector http://127.0.0.1:4318 --redis redis://127.0.0.1:6379 --json
 ```
 
-(Kubernetes: the operator sets both in the gateway config — the CLI never
-touches the ConfigMap, and there is no filter to write: the admission read
-is inside praxis via the admission crate.)
+`praxis run` does not discover or depend on the bundle; it starts only the
+gateway. There is no gateway Loki endpoint and no direct CloudEvent export.
+(Kubernetes: the operator sets the same two values in the gateway config —
+the CLI never touches the ConfigMap, and there is no filter to write: the
+admission read is inside praxis via the admission crate.)
 
 **3. Verify** — metering is answering and the budget shows up:
 
@@ -342,14 +356,26 @@ babysit; proposal-shape flag — see gaps.md):
 
 ```bash
 ./scripts/deploy.sh --with-metering        # RHOAI, operator-based
-kubectl get pods -n praxis-metering        # metering API + UI, created by the operator
+kubectl get pods -n praxis-metering        # metering API + UI + OTel Collector
 ```
 
+`--with-metering` deploys the metering bundle **including the OTel
+Collector**, which runs as its own Deployment/process with a durable queue
+volume (PVC). The collector is never embedded in the metering binary and
+never injected into the gateway: the gateway Deployment remains
+single-container.
+
 **2. No opt-in** — metering is global: every tenant of the bundle is metered;
-there is no per-tenant switch. The operator renders the metering wiring into
-the gateway config, exactly as it renders model routes — the CLI never
-touches the ConfigMap. Per-tenant annotations may only override failure
+there is no per-tenant switch. The operator wires only two things into the
+gateway config: the OTLP usage endpoint and the Redis admission read
+credential. There are no EnvoyFilters, no Envoy access-log pipeline, and no
+`external_metering` filter. Per-tenant annotations may only override failure
 policy and timeout.
+
+Tenant identity must survive the collector hop. Preserve per-tenant collector
+identity/credentials where isolation requires it; a shared collector is only
+acceptable with authenticated tenant derivation from the OTLP request/resource
+— it is not equivalent to per-tenant collectors by default.
 
 **3. Verify** — with the CLI pointed at the gateway (quickstart §1b):
 
@@ -357,30 +383,67 @@ policy and timeout.
 praxis quota me --json
 ```
 
-**The request flow, either mode** (ADR pipeline):
+**The request flow, either mode** (single-write proposal; see the ADR-delta
+note below):
+
+Praxis → collector durable intake → CloudEvent → Metering Service →
+PostgreSQL commit → post-commit audit projection → collector audit pipeline →
+Loki.
 
 1. **Admission** — Praxis resolves identity (user/groups/org/tenant), then
    reads the admission flags from Redis via the admission crate — one bulk
    read, folded most-restrictive. No meter in the hot path. Hard deny →
    HTTP 429; soft over → the request proceeds with `x-praxis-over-budget: true`.
-2. **Usage emit** — after the response, praxis emits an OTEL Log with
-   identity, resource and usage keys. The OTEL Collector forwards it to Loki
-   (audit) and to the Metering Service as a CloudEvent (idempotent by
-   event `id`).
-3. **Accounting** — the Metering Service prices the event against the rate
-   valid at `event.time`, writes the ledger (`usage` + per-charge
-   `usage_charges`, `ON CONFLICT DO NOTHING`), recomputes the admission
-   flags for affected identities, and writes Redis (only on change).
+2. **Usage emit** — after the response, praxis emits **exactly one** OTLP
+   usage record per completed request to the configured collector endpoint. There is no direct
+   `external_metering` CloudEvent path and no direct Loki exporter in the
+   gateway.
+3. **Durable intake + accounting** — the collector durably enqueues the
+   record, then delivers it to the Metering Service as a CloudEvent. The
+   Metering Service is the accounting system of record: it prices the event
+   against the rate valid at `event.time`, commits the ledger in PostgreSQL
+   (`usage` + per-charge `usage_charges`, `ON CONFLICT DO NOTHING`),
+   recomputes the admission flags for affected identities, and writes Redis
+   (only on change). Stable event IDs make redelivery idempotent.
    Wallet/ledger truth stays in the Metering Service — Praxis enforces
    flags, it never evaluates policies or balances.
+4. **Post-commit audit projection** — only after the PostgreSQL commit does
+   the Metering Service expose the audit projection; the collector's audit
+   pipeline reads that projection and writes Loki. There is **no independent
+   pre-commit collector-to-Loki fan-out**. The audit stream is replayable
+   from the committed ledger/projection. Metering and Loki are not atomic:
+   metering can commit while Loki lags; there is no both-or-neither guarantee
+   across the two.
+
+**ADR delta:** this single-write ordering and the collector packaging above
+are proposals, not claims about what the approved Tokenomics ADR already
+says. They require an ADR erratum before they can be treated as approved
+design; see [gaps.md](gaps.md#metering--budgets).
 
 **Failure modes:** the metering plane is cost control, not a security
 boundary — default failure policy is **fail-open** (an outage must not take
 down inference) with alerting on flag staleness and event lag; set
-`fail_open: false` only if you want budgets treated as hard denies. Unknown
-provider pricing → usage booked at $0 into a quarantine ledger, visible in
-the UI under "unpriced"; hard deny → 429; token limit hit first → 429 as
-usual (token limits are enforced in the gateway, independent of metering).
+`fail_open: false` only if you want budgets treated as hard denies.
+
+- **Metering down** — the collector buffers usage in its durable queue; there
+  is no PostgreSQL commit and therefore no Loki audit; inference continues
+  and admission flags go stale (alert on both).
+- **Loki down** — metering still commits and updates flags; the post-commit
+  audit projection retries until Loki recovers.
+- **Collector down** — no usage ingestion and no audit; inference continues.
+  There is no direct fallback path from the gateway.
+- **Redis down** — apply the configured fail-open/fail-closed policy; flags
+  reconcile from the ledger after recovery.
+- Unknown provider pricing → usage booked at $0 into a quarantine ledger,
+  visible in the UI under "unpriced"; hard deny → 429; token limit hit first
+  → 429 as usual (token limits are enforced in the gateway, independent of
+  metering).
+
+The collector's intake queue must be durable (a durable volume/PVC in
+Kubernetes); alert on queue depth/oldest-entry age, commit lag and audit lag.
+Never run the legacy `external_metering` path alongside OTLP usage emission —
+that would double-count. `external_metering` is present-day legacy, not the
+target design ([gaps.md](gaps.md#metering--budgets)).
 
 **UI** — `http://localhost:3000` standalone; `https://metering.<cluster-domain>`
 in Kubernetes behind the cluster's SSO boundary. What lives there: per-tenant
@@ -448,8 +511,8 @@ Kubernetes. (Shape reference, not an equivalent: [enmaas-cli](https://github.com
 | Command | Standalone | Kubernetes |
 |---|---|---|
 | `praxis init` / `praxis run` | runtime detect → default config + context → pinned-digest `podman run`, wait ready | not applicable — OLM/operator owns lifecycle |
-| `praxis metering run` | same wrapper for the metering + redis bundles (+ UI port) | not applicable — bundled in the platform install |
-| `praxis metering attach` | point gateway at Redis + OTEL collector (or auto-detect with `praxis init`) | not applicable — the operator wires the gateway config |
+| `praxis metering run` | starts metering API/UI + OTel Collector + Postgres/Redis (or configured connections) as separate processes/containers | not applicable — bundled by `--with-metering` |
+| `praxis metering attach` | writes the one OTLP usage endpoint + Redis admission read; no gateway Loki/CloudEvent path | not applicable — the operator wires only the OTLP endpoint + Redis read credential |
 | `praxis health` · `praxis ready` | `GET /health` · `GET /ready` on the private admin listener (`:8443`) | same endpoints on the gateway admin listener; coarse signal: CR status |
 | `praxis models list` | `GET /admin/v1/catalog` — everything registered, either mode | same endpoint on the gateway admin listener; `MaaSModelRef` phase alongside for registration health |
 | `praxis models register --kind external …` | `POST /admin/v1/catalog` + write-only credential API | `ExternalProvider` + `ExternalModel` + `MaaSModelRef` CRs; applied via the gateway's config push |
@@ -472,14 +535,17 @@ Kubernetes. (Shape reference, not an equivalent: [enmaas-cli](https://github.com
   pipeline.
 - **Upgrade metering**: the Metering Service migrates its schema on start
   (additive changes only; `usage` is append-only, so rollback never touches
-  ledger data). Snapshot the metering Postgres before a version bump;
-  re-deploy the previous image if migration fails; the admission plane
-  degrades to fail-open (or fail-closed, if you set it), never to corruption.
+  ledger data). Drain the collector's durable queue before the upgrade
+  (pause intake, wait for commit + audit projection), keep the queue PVC, and
+  resume after the new version is healthy. Snapshot the metering Postgres
+  before a version bump; re-deploy the previous image if migration fails;
+  the admission plane degrades to fail-open (or fail-closed, if you set it),
+  never to corruption.
 - **Rollback**: standalone — revert the digest (and `git revert` the config,
   reload). K8s — pin the CR/operand to the previous version; the operator
   reports progress on the CR status. Budgets and usage need no rollback:
   flags recompute from the ledger on reconnect; event redelivery is
-  idempotent by `cloud_event_id`.
+  idempotent by the stable event `id` (`cloud_event_id`).
 - **Blast radius**: config mistakes are scoped per tenant in k8s (the
   controller renders per-tenant routes); standalone — everything is one
   config file, so validate in CI (`praxis-ai --validate`) before reload.

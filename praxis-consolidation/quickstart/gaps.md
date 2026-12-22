@@ -63,8 +63,11 @@ time estimates:
   credential.
 - `[P0 · M] [unbuilt]` Fork QoS retirement (`cb-glm`-style filter deleted,
   replaced by core praxis configuration — plan decision C6).
-- `[P0 · L] [open]` Usage-logs OTel re-homing (Envoy access logs → OTLP/loki
-  replacement).
+- `[P0 · L] [unbuilt]` Usage-logs OTel re-homing: the target is exactly one
+  OTLP usage record from Praxis into the metering bundle's collector — no
+  EnvoyFilters, no Envoy access-log pipeline, no direct Loki exporter, and no
+  direct `external_metering` CloudEvent path. Present-day `external_metering`
+  is legacy only (see [Metering & budgets](#metering--budgets)).
 - `[P1 · M] [unbuilt]` Loki proxy trust-boundary + authz hardening.
 - `[P1 · M] [unbuilt]` Full key-management surface (search, labels, ephemeral,
   retention, bulk revoke).
@@ -82,11 +85,14 @@ time estimates:
   change per window; rollback gates).
 - `[P1 · S] [open]` Key-hashing compatibility decision for existing keys
   (migrate vs re-issue).
-- `[P1 · XL] [unbuilt]` `./scripts/deploy.sh --with-metering`, the `praxis-metering`
-  image/namespace, the bundle layout, and the metering UI (port 3000) are
-  proposal-shape — nothing equivalent ships; metering, Redis and Postgres
-  packaging in the OLM bundle is unbuilt (ADR: metering install should add no
-  new customer steps, mechanism TBD).
+- `[P1 · XL] [unbuilt]` `./scripts/deploy.sh --with-metering`, the
+  `praxis-metering` image/namespace, the bundle layout, and the metering UI
+  (port 3000) are proposal-shape — nothing equivalent ships. Metering, Redis,
+  Postgres and the OTel Collector packaging in the OLM bundle is unbuilt; the
+  collector must be a separate process/container in the metering bundle
+  (never embedded in the metering binary, never a gateway sidecar), and the
+  gateway Deployment stays single-container (ADR: metering install should
+  add no new customer steps, mechanism TBD).
 - `[P1 · XL] [partial]` Walking the k8s path end-to-end as written: the rework makes
   praxis the gateway itself (Envoy/Gateway API optional, praxis no longer an
   ExtProc sidecar); CRDs, the operator↔praxis wiring and status reporting all
@@ -116,16 +122,37 @@ time estimates:
 
 ### Metering & budgets
 
-- `[P0 · XL] [unbuilt]` The metering pipeline ([metering](gateway-admin.md#14-metering-and-budgets)
-  + [budgets](gateway-admin.md#15-setting-budgets)): the flow shown there is
-  the approved Tokenomics ADR pipeline (OTEL usage logs → OTEL Collector →
-  CloudEvents → per-charge ledger; admission = Redis flags via the admission
-  crate; 429 hard deny; fail-open default chosen deliberately). Upstream
-  today ships none of it — there is no Metering Service image, no admission
-  crate, no Redis layout, no `/budgets`, no entitlement machinery; the fork
-  only adds v2 wire fields to `external_metering`. The BudgetPolicy↔MaaSSubscription
-  link is an open ADR question. Today budgets exist only as the internal
-  distribution's quota hook (429 on policy denial), not as a budget API.
+- `[P0 · XL] [unbuilt]` The metering pipeline
+  ([metering](gateway-admin.md#14-metering-and-budgets) +
+  [budgets](gateway-admin.md#15-setting-budgets)): upstream today ships none
+  of it — there is no Metering Service image, no admission crate, no Redis
+  layout, no `/budgets`, no entitlement machinery. Today budgets exist only
+  as the internal distribution's quota hook (429 on policy denial), not as a
+  budget API. The BudgetPolicy↔MaaSSubscription link remains an open ADR
+  question.
+- `[P0 · XL] [unbuilt]` Collector packaging in the optional metering bundle
+  (`praxis metering run` standalone; `--with-metering` on Kubernetes),
+  including its durable intake queue/PVC, queue drain on upgrade, and
+  queue-depth/lag alerts. The collector is a separate process/container —
+  never embedded in the metering binary, never a gateway sidecar.
+- `[P0 · L] [unbuilt]` Stable event IDs and end-to-end idempotency: the
+  gateway's single OTLP usage record must carry a stable event `id` so
+  collector retries, CloudEvent redelivery and ledger writes
+  (`ON CONFLICT DO NOTHING`) are idempotent.
+- `[P0 · XL] [unbuilt]` Commit-gated audit projection: Metering Service
+  PostgreSQL commit → post-commit audit projection → collector audit
+  pipeline → Loki, with replay from the committed ledger/projection. There is
+  no independent pre-commit collector-to-Loki fan-out, and no atomic
+  both-or-neither guarantee across Metering and Loki.
+- `[P1 · M] [unbuilt]` ADR erratum for the single-write flow and collector
+  packaging. The approved Tokenomics ADR does not, by itself, approve these
+  deltas; until the erratum lands, the quickstart is a proposal, not a
+  restatement of the approved ADR.
+- `[P0 · M] [partial]` Legacy `external_metering` — present-day behavior
+  only, not the target design. The fork only adds v2 wire fields to it. The
+  target is exactly one OTLP usage record from Praxis; never run
+  `external_metering` alongside OTLP (double-counting), and do not describe
+  it as the future CloudEvent path.
 - `[P2 · M] [open]` Metering UI access in Kubernetes: "behind admin SSO" is the
   intent — the exact mechanism (Authorino OIDC on the ingress vs
   OAuth-proxy vs console plugin), the group mapping (`cluster-admins` vs a

@@ -3,8 +3,9 @@
 **Status: ASPIRATIONAL — the consolidated gateway does not exist yet.**
 This folder is a proposed getting-started for the consolidated Praxis AI
 Gateway (one config model, two modes — standalone container and Kubernetes via
-the API gateway platform). Every command is aspirational; the parts that
-don't exist are called out in [gaps.md](gaps.md), the single source of truth
+the API gateway platform). Every command, flag and config snippet is
+aspirational — proposed, not shipped behavior; the parts that don't exist are
+called out in [gaps.md](gaps.md), the single source of truth
 for "what actually ships today vs. what this proposal assumes".
 
 Nothing here is runnable as-is. Read it as a design document for the
@@ -32,7 +33,13 @@ grounded wherever possible in what exists today
 - Provenance: praxis-ai, models-as-a-service, the Tokenomics ADR (ODH ADR
   repo). CLI sketch inspired by [enmaas-cli](https://github.com/redhat-et/enmaas-cli) — pattern only, not an equivalent.
 - Metering semantics follow the approved Tokenomics ADR
-  (`ODH-ADR-0001-Tokenomics`, Open Data Hub ADR repo).
+  (`ODH-ADR-0001-Tokenomics`, [Open Data Hub ADR
+  repo](https://github.com/opendatahub-io/architecture-decision-records)),
+  with two explicit proposal deltas that require an ADR erratum before they
+  can be treated as approved: (1) collector packaging in the optional
+  metering bundle, and (2) commit-gated audit visibility (PostgreSQL commit →
+  post-commit audit projection → Loki), with no independent pre-commit
+  collector-to-Loki fan-out. See [gaps.md](gaps.md#metering--budgets).
 - Adversarial reviews (three rounds, mixed model families) were run against
   this set; reports not reproduced here.
 - **Do not treat this as documentation of a shipped gateway.** Anchor images,
