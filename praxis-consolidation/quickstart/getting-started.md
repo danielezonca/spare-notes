@@ -68,6 +68,12 @@ pinned image digest, the generated config mounted read-only, ports published
 Stop/upgrade/logs are the container runtime's own commands — the CLI does not
 re-implement them.
 
+`praxis run` starts **only the gateway container**. Core gateway standalone
+has no metering or OTel Collector dependency: metering is an optional,
+separate bundle (`praxis metering run`), wired afterwards with
+`praxis metering attach`
+([gateway-admin.md §1.4](gateway-admin.md#14-metering-and-budgets)).
+
 `praxis init` writes a default `praxis-ai.yaml` — OpenAI-compatible routing,
 the upstream key from the environment, no client-side credentials — which you
 can then edit (reload is atomic for a running gateway; `praxis run` after
@@ -111,7 +117,7 @@ filter_chains:
 **2. First-run checks** — verify backends before touching anything else:
 
 ```bash
-praxis health          # metering/key/state backends reachable?
+praxis health          # gateway backends reachable (metering only if attached)?
 ```
 
 **3. State storage.** Chat completions need nothing. Add Postgres (or SQLite)
@@ -167,6 +173,10 @@ praxis config use-context k8s-standalone
 praxis ready
 ```
 
+The Deployment stays **single-container**: the metering bundle and its OTel
+Collector are never injected as gateway sidecars
+([gateway-admin.md §1.4](gateway-admin.md#14-metering-and-budgets)).
+
 What this profile is **not**: no CRDs, no reconciliation, no status
 conditions, no k8s RBAC/OIDC on the admin or consumer plane (static
 credentials only — cluster-native authn means manual `identity/jwt` wiring,
@@ -185,6 +195,9 @@ optional, not required (praxis is not an ExtProc sidecar anymore). Install,
 then point the CLI at the gateway it gave you:
 
 ```bash
+# add --with-metering to either command to deploy the optional metering
+# bundle (incl. its OTel Collector); the gateway Deployment stays
+# single-container
 ./scripts/deploy.sh                 # RHOAI, operator-based (recommended)
 ./scripts/deploy.sh --operator-type odh
 kubectl get aitenant praxis -n ai-tenants
