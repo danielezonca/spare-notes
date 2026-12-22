@@ -26,15 +26,28 @@ grounded wherever possible in what exists today
 [poc-standalone/README.md](poc-standalone/README.md) is a **PoC-only** demo
 harness: a narrow, local slice of the proposed standalone flow that is
 runnable today with a **compatible locally built** `praxis` CLI and
-`praxis-ai` server (built from the companion AI worktree). The `praxis` CLI is
-**not a released product**, and the demo runs against a stdlib-Python mock
-upstream, not a real model provider.
+`praxis-ai` server. The `praxis` CLI is **not a released product**, and the
+demo runs against a stdlib-Python mock upstream, not a real model provider.
+
+For a source build, run `./poc-standalone/build-all.sh` (prerequisites: git,
+Rust/cargo, Go, Python, and curl; a container engine is optional and only
+needed for `--with-image`). It clones the PoC forks —
+[ai](https://github.com/danielezonca/ai/tree/poc/standalone-cli),
+[praxis](https://github.com/danielezonca/praxis/tree/poc/identity), and
+[models-as-a-service](https://github.com/danielezonca/models-as-a-service/tree/poc/shadow-adapter) —
+into private checkouts, builds the CLI/server/shadow-adapter, and writes
+`poc-standalone/.build/env.sh`. The demo scripts source that file
+automatically; prebuilt-binary users can instead set `PRAXIS_BIN`,
+`PRAXIS_AI_BIN`, and optionally `PRAXIS_IMAGE` (or pass `--cli`, `--binary`,
+`--image`). See [poc-standalone/README.md](poc-standalone/README.md) for both
+paths and artifact locations.
 
 Everything else in this quickstart remains aspirational. The demo does not
 imply Kubernetes, streaming, metering, or the full `praxis` CLI surface — see
 its non-goals before quoting it. No Rust toolchain is needed for
-`./smoke-test.sh --mock-only`; host and container modes need the locally built
-binaries described in [poc-standalone/README.md](poc-standalone/README.md).
+`./smoke-test.sh --mock-only`; host and container modes need the source-built
+or prebuilt binaries described in
+[poc-standalone/README.md](poc-standalone/README.md).
 
 ## The three personas
 

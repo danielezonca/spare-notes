@@ -12,6 +12,40 @@ umask 077
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+# Load artifacts produced by build-all.sh when available. Explicit caller
+# environment values take precedence over the generated defaults. Set
+# PRAXIS_POC_ENV to use a different env file, or PRAXIS_POC_BUILD_DIR to
+# point at a different build root.
+POC_ENV_FILE=${PRAXIS_POC_ENV:-${PRAXIS_POC_BUILD_DIR:-$SCRIPT_DIR/.build}/env.sh}
+POC_ENV_LOADED=
+load_poc_env() {
+    [ -f "$POC_ENV_FILE" ] || return 0
+    saved_praxis_bin=${PRAXIS_BIN-}
+    saved_praxis_ai_bin=${PRAXIS_AI_BIN-}
+    saved_shadow_adapter_bin=${SHADOW_ADAPTER_BIN-}
+    saved_praxis_image=${PRAXIS_IMAGE-}
+    # shellcheck disable=SC1090
+    . "$POC_ENV_FILE"
+    if [ -n "$saved_praxis_bin" ]; then
+        PRAXIS_BIN=$saved_praxis_bin
+        export PRAXIS_BIN
+    fi
+    if [ -n "$saved_praxis_ai_bin" ]; then
+        PRAXIS_AI_BIN=$saved_praxis_ai_bin
+        export PRAXIS_AI_BIN
+    fi
+    if [ -n "$saved_shadow_adapter_bin" ]; then
+        SHADOW_ADAPTER_BIN=$saved_shadow_adapter_bin
+        export SHADOW_ADAPTER_BIN
+    fi
+    if [ -n "$saved_praxis_image" ]; then
+        PRAXIS_IMAGE=$saved_praxis_image
+        export PRAXIS_IMAGE
+    fi
+    POC_ENV_LOADED=$POC_ENV_FILE
+}
+load_poc_env
+
 MODE=host
 MOCK_ONLY=0
 TIMEOUT=${DEMO_SMOKE_TIMEOUT:-240}
@@ -93,6 +127,10 @@ case "$TIMEOUT" in
     ''|*[!0-9]*) echo "--timeout must be a positive integer" >&2; exit 2 ;;
 esac
 [ "$TIMEOUT" -gt 0 ] || { echo "--timeout must be positive" >&2; exit 2; }
+
+if [ -n "$POC_ENV_LOADED" ]; then
+    printf '[smoke] loaded build environment: %s\n' "$POC_ENV_LOADED"
+fi
 
 command -v python3 >/dev/null 2>&1 || {
     echo "python3 is required" >&2

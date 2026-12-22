@@ -68,40 +68,131 @@ The larger [`getting-started.md`](../getting-started.md) and
 [`gaps.md`](../gaps.md) before quoting any of their commands as shipped
 behavior. The only CLI surface this demo uses is the subset listed below.
 
+## Source builds vs. prebuilt binaries
+
+The demo supports two explicitly different ways to supply its runtime
+artifacts:
+
+| Mode | How artifacts are supplied | When to use it |
+|---|---|---|
+| **Source build** | `./build-all.sh` builds the fork branches into `.build/` and writes `.build/env.sh` | Default PoC path; reproducible from source |
+| **Prebuilt binaries/image** | Set `PRAXIS_BIN` / `PRAXIS_AI_BIN` / `PRAXIS_IMAGE`, or pass `--cli` / `--binary` / `--image` | You already built or received compatible artifacts |
+
+`run-demo.sh` and `smoke-test.sh` **source `.build/env.sh` automatically**
+when it exists. Caller-provided `PRAXIS_BIN`, `PRAXIS_AI_BIN`,
+`SHADOW_ADAPTER_BIN`, and `PRAXIS_IMAGE` values take precedence, as do the
+`--cli`, `--binary`, and `--image` flags. Set `PRAXIS_POC_ENV` to load a
+different env file, or `PRAXIS_POC_BUILD_DIR` to use another build root.
+
+The shadow-adapter binary is built for the companion MaaS mapping work; the
+standalone demo itself does not invoke it.
+
 ## Prerequisites
 
 | Requirement | Needed for | Notes |
 |---|---|---|
-| Python 3.8+ | mock, smoke checks | Standard library only; no pip packages |
-| Bash 3.2+ | scripts | macOS system Bash is supported |
-| `praxis` CLI binary | host and container demos | Built from the modified AI worktree; see below |
-| `praxis-ai` server binary | host demo | Must include `store-sqlite` and the planned status/bootstrap changes |
-| Docker or Podman | container demo | `CONTAINER_ENGINE=podman` or `docker`; auto-detected |
-| Compatible image | container demo | Build with `full,openai-all,store-sqlite`; see below |
+| Bash 3.2+ | all scripts | macOS system Bash is supported |
+| Python 3.8+ | mock and smoke checks | Standard library only; no pip packages |
+| git | `build-all.sh` | Clones/updates private checkouts under `.build/src` |
+| Rust/cargo 1.96+ | `build-all.sh` | `rust-toolchain.toml` selects 1.96.0; native dependencies may need a C toolchain/CMake |
+| Go 1.27+ | `build-all.sh` | Builds `cmd/shadow-adapter` from `maas-controller/` |
+| curl | manual API checks and troubleshooting | The harness itself uses Python `urllib`, not curl |
+| Docker or Podman | **optional** container build/demo only | Auto-detected; `CONTAINER_ENGINE=podman` or `docker` |
+| Prebuilt `praxis` / `praxis-ai` | prebuilt host mode | Only when not using `build-all.sh` |
+| Compatible image | prebuilt container mode | Only when not using `build-all.sh --with-image` |
 
-Build the host artifacts from the AI worktree (paths are examples):
+### Default source forks
+
+| Component | Fork | Branch | Built artifact / check |
+|---|---|---|---|
+| AI CLI + server | <https://github.com/danielezonca/ai.git> | `poc/standalone-cli` | `praxis`, `praxis-ai` with `full,store-sqlite` |
+| Core identity seam | <https://github.com/danielezonca/praxis.git> | `poc/identity` | Build/test `praxis-proxy-filter` authenticated-identity seam; no runtime artifact |
+| Shadow adapter | <https://github.com/danielezonca/models-as-a-service.git> | `poc/shadow-adapter` | `shadow-adapter` |
+
+All three URLs and refs are overridable with `--ai-repo/--ai-ref`,
+`--praxis-repo/--praxis-ref`, and `--maas-repo/--maas-ref` (or the matching
+`PRAXIS_POC_*` environment variables). Local repository paths are valid
+overrides for offline builds:
 
 ```bash
-cd /path/to/ai-worktree
-cargo build -p praxis-ai-cli -p praxis-ai-proxy \
-  --features praxis-ai-proxy/store-sqlite
-# target/debug/praxis and target/debug/praxis-ai
+./build-all.sh \
+  --ai-repo /path/to/ai --ai-ref poc/standalone-cli \
+  --praxis-repo /path/to/praxis --praxis-ref poc/identity \
+  --maas-repo /path/to/models-as-a-service --maas-ref poc/shadow-adapter
 ```
 
-Build a compatible container image (the runtime image contains only
-`praxis-ai`, not the host `praxis` CLI):
+### Build all artifacts
 
 ```bash
+./build-all.sh                 # host binaries; no container image
+./build-all.sh --with-image    # also build praxis-ai:demo
+```
+
+On a memory-constrained builder, the Containerfile's release LTO link can be
+OOM-killed. Retry with a lower-memory release profile:
+
+```bash
+PRAXIS_IMAGE_BUILD_ARGS='--build-arg CARGO_PROFILE_RELEASE_LTO=false' \
+  ./build-all.sh --with-image
+```
+
+The default build root is `.build/` (gitignored):
+
+| Output | Location |
+|---|---|
+| Private source checkouts | `.build/src/{ai,praxis,maas}` |
+| `praxis` CLI | `.build/bin/praxis` |
+| `praxis-ai` server | `.build/bin/praxis-ai` |
+| `shadow-adapter` | `.build/bin/shadow-adapter` |
+| Generated environment | `.build/env.sh` |
+| Cargo caches (unless `CARGO_TARGET_DIR` is set) | `.build/cache/` |
+| Container image (only with `--with-image`) | `praxis-ai:demo` |
+
+Use `--work-dir` / `--cache-dir` to relocate build state, `CARGO_TARGET_DIR`
+to reuse an existing Cargo target cache, and `PRAXIS_CARGO_TARGET_DIR` to
+reuse a separate cache for the core identity test. See `./build-all.sh
+--help` for the complete interface.
+
+Equivalent manual build commands are:
+
+```bash
+# AI CLI and server
+cd /path/to/ai
+cargo build -p praxis-ai-cli
+cargo build -p praxis-ai-proxy --no-default-features \
+  --features full,store-sqlite
+
+# Core identity seam (build/test only; no demo runtime artifact)
+cd /path/to/praxis
+cargo test -p praxis-proxy-filter --test authenticated_identity
+
+# Shadow adapter
+cd /path/to/models-as-a-service/maas-controller
+go build -o /path/to/shadow-adapter ./cmd/shadow-adapter
+
+# Optional container image (runtime image contains only praxis-ai)
+cd /path/to/ai
 podman build \
-  --build-arg PRAXIS_AI_FEATURES=full,openai-all,store-sqlite \
+  --build-arg PRAXIS_AI_FEATURES=full,store-sqlite \
   -t praxis-ai:demo \
-  -f /path/to/ai-worktree/Containerfile \
-  /path/to/ai-worktree
+  -f Containerfile .
 ```
 
-The CLI may be supplied with `--cli` / `PRAXIS_BIN`, and the server with
-`--binary` / `PRAXIS_AI_BIN`. `--ai-worktree` enables `target/debug` lookup;
-`--build` runs the build commands above before starting the demo.
+With prebuilt binaries, point the demo at them explicitly:
+
+```bash
+./run-demo.sh --runtime host \
+  --cli /path/to/praxis \
+  --binary /path/to/praxis-ai
+
+# Or via the environment:
+PRAXIS_BIN=/path/to/praxis PRAXIS_AI_BIN=/path/to/praxis-ai \
+  ./smoke-test.sh --mode host
+```
+
+`--ai-worktree` still enables `target/debug` lookup and `--build` runs the AI
+build before starting the demo; `build-all.sh` is the preferred path when all
+three source branches are needed.
 
 ## Quickstart
 
