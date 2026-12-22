@@ -21,6 +21,21 @@ grounded wherever possible in what exists today
 | 3 | [agentic.md](agentic.md) | AI gateway admin · AI engineer | Agentic surface: `/v1/responses` with tool loops, managed Conversations, in-process MCP broker (or the Kuadrant MCP Gateway), guardrails at request/response/tool_results |
 | 4 | [gaps.md](gaps.md) | Everyone | What does not exist today vs. what this proposal assumes — naming mapping (proposal vs upstream), per-gap reality check. **Read this before quoting any of the above as fact.** |
 
+## Runnable PoC (the one exception to the banner)
+
+[poc-standalone/README.md](poc-standalone/README.md) is a **PoC-only** demo
+harness: a narrow, local slice of the proposed standalone flow that is
+runnable today with a **compatible locally built** `praxis` CLI and
+`praxis-ai` server (built from the companion AI worktree). The `praxis` CLI is
+**not a released product**, and the demo runs against a stdlib-Python mock
+upstream, not a real model provider.
+
+Everything else in this quickstart remains aspirational. The demo does not
+imply Kubernetes, streaming, metering, or the full `praxis` CLI surface — see
+its non-goals before quoting it. No Rust toolchain is needed for
+`./smoke-test.sh --mock-only`; host and container modes need the locally built
+binaries described in [poc-standalone/README.md](poc-standalone/README.md).
+
 ## The three personas
 
 - **Platform admin** — installs and wires the gateway (quickstart §0–§1, incl. "1a bis").
