@@ -558,6 +558,37 @@ def command_run_already(argv):
                "already-running container name changed")
 
 
+def expected_volume_bind(bind, expected_volume):
+    # Docker leaves HostConfig.Binds null for `--mount`; Podman records the
+    # named volume there as source:destination:options. Accept only that exact
+    # volume and reject every host-path bind.
+    if not isinstance(bind, str):
+        return False
+    parts = bind.split(":")
+    if len(parts) not in (2, 3):
+        return False
+    if parts[0] != expected_volume or parts[1] != "/var/lib/praxis":
+        return False
+    if len(parts) == 3:
+        options = parts[2]
+        if not options or "/" in options or "\\" in options:
+            return False
+    return True
+
+
+def expected_host_config_mount(mount, expected_volume):
+    # Docker exposes `--mount` through HostConfig.Mounts; Podman leaves it
+    # null. Accept only the same named volume in either representation.
+    if not isinstance(mount, dict):
+        return False
+    mount_type = mount.get("Type", mount.get("type"))
+    source = mount.get("Source", mount.get("source"))
+    target = mount.get("Target", mount.get("Destination",
+             mount.get("target", mount.get("destination"))))
+    return (mount_type == "volume" and source == expected_volume and
+            target == "/var/lib/praxis")
+
+
 def command_container_inspect(argv):
     data = load(argv[0])
     expected_volume = argv[1]
@@ -573,7 +604,22 @@ def command_container_inspect(argv):
     expect(mount.get("Name") == expected_volume, "serving volume name mismatch")
     host_config = container.get("HostConfig", {})
     binds = host_config.get("Binds")
-    expect(not binds, "serving container has host bind mounts")
+    if binds is None:
+        binds = []
+    expect(isinstance(binds, list), "serving container Binds is not a list")
+    for bind in binds:
+        expect(expected_volume_bind(bind, expected_volume),
+               "serving container has a host/unexpected bind mount: %s" % (bind,))
+    host_mounts = host_config.get("Mounts")
+    if host_mounts is None:
+        host_mounts = []
+    expect(isinstance(host_mounts, list),
+           "serving container HostConfig.Mounts is not a list")
+    for host_mount in host_mounts:
+        expect(expected_host_config_mount(host_mount, expected_volume),
+               "serving container has a host/unexpected configured mount")
+    expect(not host_config.get("VolumesFrom"),
+           "serving container mounts volumes from another container")
     port_bindings = host_config.get("PortBindings") or {}
     expect(set(port_bindings.keys()) == {"9201/tcp", "9202/tcp"},
            "serving container publishes unexpected ports")
